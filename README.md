@@ -10,9 +10,9 @@ Allowlist-tracked Pi settings, instructions, leaf agent profiles, and custom ext
 |---|---|---|
 | Behavioral rules | [`agent/AGENTS.md`](agent/AGENTS.md) | Scope, package, Git, mechanical-repair, two-failed-fixes, Switchboard, and locality rules |
 | Runtime & packages | [`agent/settings.json`](agent/settings.json) | Default provider/model/thinking, UI formatting, and installed Pi packages |
-| Web search & fetch | [`agent/web-search.json`](agent/web-search.json) | `pi-web-access` config; automatic eviction of package-owned cache files under `C:\Users\johan\.pi\agent\web-search-cache` is approved across repositories |
+| Web search & fetch | [`agent/web-search.json`](agent/web-search.json) | `pi-web-access` config; cache handling follows [Filesystem scope](agent/AGENTS.md#filesystem-scope) |
 | MCP Browser | `agent/mcp.json` (untracked), [`agent-tools`](../.agents/skills/agent-tools/SKILL.md) | Local `mcp-browser` server (tabs, Mermaid diagrams, Switchboard) called via `codemode` |
-| Leaf agent roles | [`agent/agents/scout.md`](agent/agents/scout.md), [`reviewer.md`](agent/agents/reviewer.md), [`worker.md`](agent/agents/worker.md) | Role defaults for session-owned RPC children |
+| Leaf agent roles | [`agent/agents/scout.md`](agent/agents/scout.md), [`worker.md`](agent/agents/worker.md) | Role defaults for session-owned RPC children |
 | Subagents, swarms & panels | [`agent/extensions/simple-subagents/README.md`](agent/extensions/simple-subagents/README.md) | Admission pool, RPC children, Cursor child bootstrap, fixed swarms, and `/panel` |
 | Bounded goal loop | [`agent/extensions/goal-loop/README.md`](agent/extensions/goal-loop/README.md) | `/loop` automatic and `--manual` continuation state machine |
 | Background shell jobs | [`agent/extensions/background-jobs/README.md`](agent/extensions/background-jobs/README.md) | `/bg`, `/jobs`, and `job_*` session-owned Git Bash runner |

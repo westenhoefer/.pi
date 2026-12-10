@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,7 +15,7 @@ async function harness(t, configuration, existingAgentDir) {
   const agentDir = existingAgentDir ?? await mkdtemp(resolve("agent/extensions/simple-subagents/test/.tmp-integration-"));
   if (!existingAgentDir) {
     await mkdir(join(agentDir, "agents"));
-    for (const role of ["scout", "reviewer", "worker"]) await writeFile(join(agentDir, "agents", `${role}.md`), `---\ntools: read, grep, find, ls\n---\nLeaf ${role}`);
+    for (const role of ["scout", "worker"]) await writeFile(join(agentDir, "agents", `${role}.md`), `---\ntools: read, grep, find, ls\n---\nLeaf ${role}`);
   }
   if (configuration !== undefined) await writeFile(join(agentDir, "settings.json"), JSON.stringify(configuration));
   bus.on("test:configuration", query => { query.agentDir = agentDir; });
@@ -88,7 +89,8 @@ test("mixed-model panel shares the pool, sends identical briefs and wakes once f
   await assert.rejects(h.call("panel_compare", { id: run.details.swarmId, comparison: "Premature" }), /still has/);
   await finishMember(h, 1); assert.equal(h.sent.length, 1);
   assert.equal(flag(h.children()[2], "--provider"), "beta"); assert.equal(flag(h.children()[2], "--thinking"), "low");
-  assert.equal(h.children()[1].commands.find(command => command.type === "prompt").message, h.children()[2].commands.find(command => command.type === "prompt").message);
+  const brief = index => h.children()[index].commands.find(command => command.type === "prompt").message.replace(/\n\nTime limit: .*$/s, "");
+  assert.equal(brief(1), brief(2));
   await finishMember(h, 2); assert.equal(h.sent.length, 2);
   assert.match(h.sent[1].message.content, /Question: Options and tradeoffs\?/); assert.match(h.sent[1].message.content, /panel_compare/);
   assert.equal(h.sent[1].message.customType, "simple-swarm-result");
@@ -223,7 +225,7 @@ test("panel shares whole-run loop ownership and abort during preparation authori
 test("both real-loaded extensions coordinate parallel completion wakes and manual approval", { skip }, async t => {
   const h = await harness(t); await h.command("--manual goal");
   const a = await h.call("subagent_start", { agent: "scout", task: "Inspect parser" });
-  const b = await h.call("subagent_start", { agent: "reviewer", task: "Review tests" }); await flush();
+  const b = await h.call("subagent_start", { agent: "scout", task: "Review tests" }); await flush();
   assert.equal(h.children().length, 2);
   assert.match(h.widgets.get("simple-subagents").join("\n"), /scout/);
   const launch = h.children()[0].launch;
@@ -242,9 +244,49 @@ test("both real-loaded extensions coordinate parallel completion wakes and manua
   await h.command("resume"); assert.match(h.statuses.get("goal-loop"), /Loop 2\/5/);
 });
 
-test("parent opts scouts and reviewers into shell access per direct launch, with unchanged defaults", { skip }, async t => {
+test("only an opted-in direct worker launches with the fixed Linear allowlist and explicit built-ins", { skip }, async t => {
   const h = await harness(t);
-  for (const [index, agent, additionalTools] of [[0, "scout", undefined], [1, "scout", ["bash"]], [2, "reviewer", ["bash", "read", "bash"]]]) {
+  const tools = h.loaded.extensions.find(extension => extension.tools.has("subagent_start")).tools;
+  const parameters = name => tools.get(name).definition.parameters;
+  assert.equal(parameters("subagent_start").properties.linear.type, "boolean");
+  assert.ok(!parameters("subagent_start").required.includes("linear"));
+  for (const name of ["swarm_start", "panel_start"]) assert.equal(parameters(name).properties.linear, undefined);
+  const start = options => h.call("subagent_start", { agent: "worker", task: "Inspect issue; no writes.", ...options });
+  await assert.rejects(start({ agent: "scout", linear: true }), /single worker/);
+  for (const name of ["codemode", "mcp__linear__save_issue", "mcp__linear__*"]) await assert.rejects(start({ additionalTools: [name] }), /additionalTools/);
+  assert.equal(h.children().length, 0);
+
+  const result = await start({ linear: true, additionalTools: ["bash"] });
+  await flush();
+  const enabled = h.children()[0];
+  const expected = ["read", "grep", "find", "ls", "bash", "codemode", "mcp__linear__get_issue", "mcp__linear__list_issues", "mcp__linear__save_issue",
+    "mcp__linear__list_comments", "mcp__linear__save_comment", "mcp__linear__list_issue_statuses", "mcp__linear__list_projects", "mcp__linear__get_project", "mcp__linear__list_teams"];
+  assert.deepEqual(result.details.tools, expected);
+  assert.equal(flag(enabled, "--tools"), expected.join(","));
+  const extensions = child => child.launch.args.filter((_, i, args) => args[i - 1] === "--extension");
+  const runtime = resolve("agent/extensions/simple-subagents/child-runtime.ts");
+  assert.deepEqual(extensions(enabled), ["builtin:mcp", "builtin:codemode", runtime]);
+  assert.ok(enabled.launch.args.includes("--no-extensions")); assert.ok(enabled.launch.args.includes("--no-approve"));
+
+  for (const options of [{}, { linear: false }, { agent: "scout" }]) {
+    await start(options); await flush();
+    const child = h.children().at(-1);
+    assert.equal(flag(child, "--tools"), "read,grep,find,ls");
+    assert.deepEqual(extensions(child), [runtime]);
+    assert.ok(child.launch.args.includes("--no-extensions"));
+  }
+});
+
+test("Linear opt-in cannot activate broader MCP selectors from the role file", { skip }, async t => {
+  const h = await harness(t);
+  await writeFile(join(h.agentDir, "agents", "worker.md"), "---\ntools: read, mcp__linear__*\n---\nLeaf worker");
+  await assert.rejects(h.call("subagent_start", { agent: "worker", task: "Read issue", linear: true }), /built-in leaf tools only/);
+  assert.equal(h.children().length, 0);
+});
+
+test("parent opts scouts into shell access per direct launch, with unchanged defaults", { skip }, async t => {
+  const h = await harness(t);
+  for (const [index, agent, additionalTools] of [[0, "scout", undefined], [1, "scout", ["bash"]], [2, "scout", ["bash", "read", "bash"]]]) {
     const child = await h.call("subagent_start", { agent, task: "Read-only PR review using git diff, git show and gh; do not modify or post anything.", additionalTools });
     await flush();
     const launch = h.children()[index].launch;
@@ -269,7 +311,7 @@ for (const tool of ["subagent_start", "swarm_start"]) test(`${tool} refuses inva
 
 test("swarm pins selected tools across queued dispatch and fresh-runtime resume without changing the role file", { skip }, async t => {
   const h = await harness(t, { simpleSubagents: { maxConcurrency: 1 } });
-  const run = await h.call("swarm_start", { agent: "reviewer", additionalTools: ["bash"], tasks: [{ id: "a", task: "Review first PR" }, { id: "b", task: "Review second PR" }] });
+  const run = await h.call("swarm_start", { agent: "scout", additionalTools: ["bash"], tasks: [{ id: "a", task: "Review first PR" }, { id: "b", task: "Review second PR" }] });
   await flush();
   const expected = ["read", "grep", "find", "ls", "bash"];
   assert.deepEqual(run.details.tools, expected);
@@ -278,9 +320,9 @@ test("swarm pins selected tools across queued dispatch and fresh-runtime resume 
   await finishMember(h, 0); await h.emit("session_shutdown");
   const record = JSON.parse(await readFile(join(h.agentDir, "simple-subagents", "runs", `${run.details.swarmId}.json`), "utf8"));
   assert.deepEqual(record.profile.tools, expected);
-  assert.match(await readFile(join(h.agentDir, "agents", "reviewer.md"), "utf8"), /tools: read, grep, find, ls\n/);
+  assert.match(await readFile(join(h.agentDir, "agents", "scout.md"), "utf8"), /tools: read, grep, find, ls\n/);
   // Later role edits must not broaden or remove this recorded launch's capabilities.
-  await writeFile(join(h.agentDir, "agents", "reviewer.md"), "---\ntools: read, write\n---\nChanged role");
+  await writeFile(join(h.agentDir, "agents", "scout.md"), "---\ntools: read, write\n---\nChanged role");
   const fresh = await harness(t, undefined, h.agentDir);
   const resumed = await fresh.call("swarm_resume", { id: run.details.swarmId }); await flush();
   assert.deepEqual(resumed.details.tools, expected);
@@ -331,6 +373,46 @@ async function finishMember(h, index) {
   h.children()[index].event({ type: "agent_settled" }); await flush();
 }
 const deliver = (h, message) => h.emit("message_start", { message: { role: "custom", ...message } });
+
+test("worktree launches require a trusted source; default launches still use the session cwd", { skip }, async t => {
+  const h = await harness(t);
+  await assert.rejects(h.call("subagent_start", { agent: "worker", task: "Edit", worktree: true }), /trusted/);
+  await assert.rejects(h.call("swarm_start", { ...batch(1), worktree: true }), /trusted/);
+  await assert.rejects(h.call("swarm_start", { agent: "worker", worktree: true })); // simultaneous trust and manifest rejection
+  assert.equal(h.children().length, 0);
+  await h.call("subagent_start", { agent: "worker", task: "Shared" }); await flush();
+  assert.equal(h.children()[0].launch.cwd, h.ctx.cwd);
+});
+
+test("direct and swarm tools provision separate retained Git checkouts and report where to inspect them", { skip }, async t => {
+  const h = await harness(t);
+  const source = join(h.agentDir, "source");
+  // Reuse existing committed content offline without committing to or registering worktrees in the real repo.
+  execFileSync("git", ["clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", "--", process.cwd(), source]);
+  const base = execFileSync("git", ["-C", source, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  h.ctx.cwd = source; h.ctx.isProjectTrusted = () => true;
+  await writeFile(join(source, "parent-only"), "untracked");
+  const direct = await h.call("subagent_start", { agent: "worker", task: "Edit", worktree: true });
+  const swarm = await h.call("swarm_start", { ...batch(2), worktree: true });
+  await t.waitFor(() => assert.equal(h.children().length, 3), { timeout: 15000 });
+  const paths = h.children().map(c => c.launch.cwd);
+  assert.equal(new Set(paths).size, 3);
+  for (const c of h.children()) {
+    assert.notEqual(c.launch.cwd, source);
+    assert.ok(c.launch.args.includes("--no-approve") && !c.launch.args.includes("--approve"));
+    assert.equal(execFileSync("git", ["-C", c.launch.cwd, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), base);
+    assert.ok(!(await readdir(c.launch.cwd)).includes("parent-only"));
+  }
+  for (let i = 0; i < 3; i++) await finishMember(h, i);
+  const status = await h.call("subagent_status", { id: direct.details.id });
+  assert.equal(status.details.state, "succeeded");
+  assert.equal(status.details.worktreePath, direct.details.worktreePath);
+  const results = (await h.call("swarm_results", { id: swarm.details.swarmId })).details.results;
+  assert.deepEqual(results.map(r => r.state), ["succeeded", "succeeded"]);
+  assert.deepEqual(new Set([status.details.worktreePath, ...results.map(r => r.worktreePath)]), new Set(paths));
+  await writeFile(join(paths[0], "child-only"), "retained");
+  for (const path of [source, ...paths.slice(1)]) assert.ok(!(await readdir(path)).includes("child-only"));
+});
 
 test("real loader: one whole-run dependency spans queued, active and completed-but-unconsumed tasks", { skip }, async t => {
   const h = await harness(t, { simpleSubagents: { maxConcurrency: 2 } });
@@ -488,14 +570,14 @@ test("user cap ignores Pi's merged/project override and malformed user configura
   await assert.rejects(bad.call("swarm_start", batch(2)), /maxConcurrency/); assert.equal(bad.children().length, 0);
 });
 
-test("a separately authorized reviewer swarm reuses the pool with no automatic nested review or acceptance", { skip }, async t => {
+test("a separately authorized review swarm reuses the pool with no automatic nested review or acceptance", { skip }, async t => {
   const h = await harness(t, { simpleSubagents: { maxConcurrency: 2 } });
-  const work = await h.call("swarm_start", batch(2));
-  const review = await h.call("swarm_start", { ...batch(1), agent: "reviewer" }); await flush();
+  const work = await h.call("swarm_start", { ...batch(2), agent: "worker" });
+  const review = await h.call("swarm_start", batch(1)); await flush();
   assert.equal(h.children().length, 2);
   assert.equal((await h.call("swarm_status", { id: review.details.swarmId })).details.counts.queued, 1);
   await finishMember(h, 0); assert.equal(h.children().length, 3);
-  assert.match(h.children()[2].launch.env.PI_SIMPLE_SUBAGENT_PROMPT, /reviewer/);
+  assert.match(h.children()[2].launch.env.PI_SIMPLE_SUBAGENT_PROMPT, /scout/);
   await finishMember(h, 1); await finishMember(h, 2);
   assert.equal(h.children().length, 3); assert.equal(h.sent.length, 2);
   for (const id of [work.details.swarmId, review.details.swarmId]) {

@@ -6,7 +6,7 @@ A parent-TUI supervisor around fresh non-interactive Pi RPC children, with a dur
 
 Existing direct tools remain available:
 
-- `subagent_start({ agent, task, model?, thinking?, additionalTools?, timeoutSeconds? })`: reserve one child and return its exact ID. Optional `model` is an exact authenticated `provider/model` ID and overrides the role/parent for this child only; `thinking` defaults to the parent level and is clamped by the child. Registration is not task success.
+- `subagent_start({ agent, task, model?, thinking?, worktree?, additionalTools?, linear?, timeoutSeconds? })`: reserve one child and return its exact ID. Optional `model` is an exact authenticated `provider/model` ID and overrides the role/parent for this child only; `thinking` defaults to the parent level and is clamped by the child. Registration is not task success.
 - `subagent_status({ id? })`: list live/recent direct children, or read one retained report.
 - `subagent_steer({ id, message })`: queue guidance at a child tool-turn boundary; never restarts settled work.
 - `subagent_stop({ id })`: request termination; `stopping` means cleanup is unconfirmed.
@@ -16,7 +16,7 @@ The generic swarm surface is:
 
 ```typescript
 swarm_start({
-  agent: "scout", // worker | scout | reviewer
+  agent: "scout", // worker | scout
   tasks: [
     { id: "parser", task: "Inspect parser behavior. Read-only scope: src/parser/. Return findings and actual checks." },
     { id: "tests", task: "Inspect parser tests. Read-only scope: test/parser/. Return coverage gaps and actual checks." },
@@ -53,7 +53,21 @@ swarm_start({
 
 Provide **exactly one** of `tasks` or `csvPath`. CSV requires a shared instruction. Headers must be nonempty and unique; quoted commas/newlines, escaped quotes, UTF-8 and an optional BOM are supported. Cells stay strings. Wholly empty records are ignored. Internal IDs use logical CSV record numbers (`row-2`, etc.); a business-data column named `id` is preserved and need not be unique. Every named column reaches exactly that row's child. The complete manifest is checked before dispatch; duplicate structured IDs, malformed CSV, invalid roles/limits or oversized tasks launch nothing.
 
-Run a separate `agent: "reviewer"` swarm for independently scoped reviews. It uses the same queue and pool; there is no automatic review/repair workflow or nested reviewer. The parent owns acceptance and cross-task integration. A `succeeded` outcome is successful execution, **not** an `accepted` verdict.
+Run a separate `agent: "scout"` swarm whose tasks ask for review of independently scoped changes. It uses the same queue and pool; there is no automatic review/repair workflow or nested reviewer. The parent owns acceptance and cross-task integration. A `succeeded` outcome is successful execution, **not** an `accepted` verdict.
+
+## Per-child Git worktrees
+
+By default children work in the session cwd. To give a worker its own checkout, use:
+
+```typescript
+subagent_start({ agent: "worker", worktree: true, task: "Update the parser and its tests; return the checks you ran." })
+```
+
+On `swarm_start`, the same top-level `worktree: true` requests **one checkout per admitted item**, including CSV items. Git and a trusted non-bare source checkout with a committed HEAD are required. The base commit is resolved at submission and retained for queued members even if HEAD moves or the swarm resumes. Resume a worktree swarm from its original trusted cwd. Checkout starts only after admission; setup failure never falls back to the source cwd.
+
+The child starts at the **root** of a detached worktree, even if the parent started in a subdirectory. Staged, unstaged, ignored and untracked source files aren't copied. Provisioning disables Git hooks and Git protocol transfers, but checkout filters configured on this machine can execute programs or use the network. The new path isn't automatically trusted by Pi: the child uses `--no-approve`, so trust-gated project resources are skipped. A worktree separates working files and indexes, **not** OS permissions, shared refs or object storage.
+
+Direct start/status and swarm results report the planned `worktreePath` under `<agent-dir>/simple-subagents/worktrees/<child-id>`. Check state before relying on it. Worktrees remain after completion, cancellation or reload; failed setup may also leave files. Use `git worktree list` to locate registered checkouts later. Inspect changes in the exact checkout before integration or separately authorized cleanup. Pi never commits, merges, removes or prunes these worktrees for you.
 
 ## Model panels
 
@@ -99,9 +113,11 @@ subagent_start({
 
 `swarm_start` accepts the same field for every member. Additions are merged with role defaults and deduplicated; omission or `[]` leaves defaults unchanged. Supported additions: `read`, `grep`, `find`, `ls`, `edit`, `write`, `bash`, `powershell`. `git` and `gh` are CLI commands run through `bash` (or `powershell`), not separate Pi tools; they must already be installed/authenticated. Unknown names, launchers, arbitrary extensions and MCP tools cannot be added through this field.
 
+For one worker, use `subagent_start({ agent: "worker", linear: true, task: "Read ENG-123 and summarize its comments. Do not write to Linear." })`. This loads Pi's built-in MCP and codemode with a fixed Linear tool list: issue, comment, status, project and team lookups, plus `save_issue` and `save_comment`. Pi may connect other configured MCP servers, but their tools are not on the allowlist. The worker profile must use built-in leaf tools. Accessible projects are determined by the authenticated Linear account, not the checkout; name the intended project or issue and any authorized writes in the task. Omitting `linear` keeps the default; scouts, swarms and panels do not support this opt-in.
+
 The start result reports the resolved `tools`; swarm status also reports them. Swarms persist the resolved profile, so queued dispatch and explicit resume retain that tool selection even if role files later change. Role files and unrelated launches are not modified. This is launch-time selection, not a live capability escalation through steering or task/CSV text.
 
-Tool access does **not** approve writes, package installation, posting reviews or other external actions. Scout/reviewer assignments remain behaviorally read-only even with a shell; the shell is not a read-only sandbox. Inherited instructions, role prompts, trust handling and approval limits remain in force. Ambient parent extensions/hooks are still not loaded into children.
+Tool access does **not** approve writes, package installation, posting reviews or other external actions. Scout assignments remain behaviorally read-only even with a shell; the shell is not a read-only sandbox. Inherited instructions, role prompts, trust handling and approval limits remain in force. Ambient parent extensions/hooks are still not loaded into children.
 
 ## Concurrency and bounds
 
@@ -121,7 +137,7 @@ Merge this key; do not replace unrelated settings. The extension reads only the 
 
 There is no lifetime twenty-launch limit. Direct status retains the last twenty completed direct children; swarm outcomes remain in the run store. A batch can exceed twenty items without expanding concurrency. Failed/blocked items do not stop unrelated items. Each manifest item has **one attempt**; repairs/retries must be explicitly submitted as new tasks.
 
-Child bounds remain: 900-second default deadline, optional 1–3600 seconds **from dispatch**, 16000 characters for the combined task/shared instruction/CSV record, 8000-character steering, 16000-character retained answer and 2000-character error. Truncation is explicit; no full transcript is retained. RPC records are capped at 8 MiB and stderr at 8192 characters.
+Child bounds remain: 900-second default deadline, optional 1–3600 seconds **from dispatch**, shown to the child in its task prompt as remaining seconds and local stop time, 16000 characters for the combined task/shared instruction/CSV record, 8000-character steering, 16000-character retained answer and 2000-character error. Truncation is explicit; no full transcript is retained. RPC records are capped at 8 MiB and stderr at 8192 characters.
 
 The widget shows up to eight child lines and four recent run summaries, including queued counts while waiting for capacity. Scheduling does not depend on status polling or a parent-model turn per row. A swarm sends one coalesced completion or drained needs-input follow-up, not individual member wakes. Direct children retain individual completion wakes. If the parent is busy, messages queue as native follow-ups.
 
@@ -148,11 +164,11 @@ Pi's `sendMessage` is fire-and-forget. Immediate exceptions are surfaced; asynch
 
 ## Roles, context and authority
 
-Roles are read from `<agent-dir>/agents/<role>.md`: `worker`, `scout`, `reviewer`. Supported fields are explicit leaf-only `tools`, explicit `extensions`, optional `model`, and role body. Relative extension paths resolve against `agents/`. Delegation/swarm/job/loop launcher tools are forbidden in leaf profiles. Legacy `async: false` is ignored; only appended role prompts and inherited instructions/skills are supported.
+Roles are read from `<agent-dir>/agents/<role>.md`: `worker` (can write) and `scout` (read-only). A role is a tool profile; the task says whether a scout investigates or reviews. Supported fields are explicit leaf-only `tools`, explicit `extensions`, optional `model`, and role body. Relative extension paths resolve against `agents/`. Delegation/swarm/job/loop launcher tools are forbidden in leaf profiles. Legacy `async: false` is ignored; only appended role prompts and inherited instructions/skills are supported.
 
 Children start fresh. Shared instructions plus exactly one task/complete CSV row are passed, not the parent conversation or the rest of the batch. Normal global/project instructions and skill discovery remain active. The parent model/thinking is used unless the role pins a model; an explicit direct-launch model takes precedence over both. Panel models are explicitly selected and pinned per item. Child snapshots and outcomes record requested selection, updated to the actual model/effective thinking when the child reports it. Other provider extensions must be explicitly listed by the role; Cursor-selected children use the explicit child bootstrap above. Ambient extensions/templates/themes are disabled; the role and child runtime are explicit. Missing tools/providers fail without fallback. Child approval/input requests produce `blocked`; nothing is approved implicitly.
 
-All processes share user privileges and workspace access. These are capability/behavioral restrictions, **not a filesystem sandbox**. Ownership, approvals and verification expectations belong in self-contained task instructions. No worktree creation, commits, merging or hidden repair loops are added.
+All processes share user privileges and workspace access. These are capability/behavioral restrictions, **not a filesystem sandbox**. Ownership, approvals and verification expectations belong in self-contained task instructions. Worktree provisioning is opt-in and does not authorize commits, merging, cleanup or hidden repair loops.
 
 ## Goal-loop contract
 

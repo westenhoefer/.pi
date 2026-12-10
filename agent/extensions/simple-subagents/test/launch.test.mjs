@@ -75,11 +75,11 @@ test("additional tools reject launchers, unknown names and CLI argument injectio
 
 test("profile loader refuses unknown roles and weakened instruction/tool contracts", async () => {
   const directory = resolve("agent");
-  for (const name of ["../worker", "oracle", "researcher"]) {
+  for (const name of ["../worker", "oracle", "researcher", "reviewer"]) {
     await assert.rejects(loadProfile(directory, name, () => ({})), /Unknown role/);
   }
   for (const frontmatter of [{ tools: "subagent_start" }, { tools: "read, swarm_start" }, { tools: "read, swarm_resume" }, { tools: "read", inheritGlobalContext: false }, { tools: "read", systemPromptMode: "replace" }, { tools: [] }]) {
     await assert.rejects(loadProfile(directory, "worker", () => ({ frontmatter, body: "Role" })));
   }
-  assert.deepEqual(ROLES, ["worker", "scout", "reviewer"]);
+  assert.deepEqual(ROLES, ["worker", "scout"]);
 });

@@ -23,6 +23,7 @@ function harness(path, options = {}) {
   let swarm, maximum = 0;
   const supervisor = new Supervisor({
     sessionId: "parent", maxConcurrency: options.ceiling ?? 5, configurationError: options.error,
+    worktreeDirectory: options.provisionWorktree && join(path, "checkouts"), provisionWorktree: options.provisionWorktree,
     onStarted(child) { swarm?.childStarted(child); },
     onChange(list) { maximum = Math.max(maximum, list.filter(child => ["starting", "running", "stopping"].includes(child.state)).length); swarm?.childrenChanged(list); },
     onComplete(child) { swarm?.childComplete(child); },
@@ -87,14 +88,14 @@ test("default ceiling drains >20 tasks with one coalesced result and durable hon
   });
 });
 
-test("concurrent swarms, direct children and reviewers reserve one lower shared pool before startup awaits", async t => {
+test("concurrent swarms and direct children of any role reserve one lower shared pool before startup awaits", async t => {
   let release;
   await withHarness(t, { ceiling: 2, request: command => command.type === "get_state" ? new Promise(resolve => { release = resolve; }) : {} }, async h => {
-    const direct = h.supervisor.start({ agent: "reviewer", task: "Review stable changes", launch: h.launch });
-    const [a, b] = await Promise.all([h.start(3), h.start(3, { agent: "reviewer" })]);
+    const direct = h.supervisor.start({ agent: "scout", task: "Review stable changes", launch: h.launch });
+    const [a, b] = await Promise.all([h.start(3), h.start(3, { agent: "worker" })]);
     await flush(); assert.equal(h.children.length, 2); assert.equal(h.maximum(), 2);
     assert.equal(h.swarm.status(a.swarmId).counts.starting + (h.swarm.status(b.swarmId).counts.starting ?? 0), 1);
-    assert.throws(() => h.supervisor.start({ agent: "reviewer", task: "Another review", launch: h.launch }), /ceiling/);
+    assert.throws(() => h.supervisor.start({ agent: "scout", task: "Another review", launch: h.launch }), /ceiling/);
     await h.supervisor.stop(direct.id); await flush();
     assert.equal(h.children.length, 3); assert.equal(h.maximum(), 2);
     release({});
@@ -135,6 +136,43 @@ test("pause drains active attempts without completing the queued dependency; exp
   });
 });
 
+test("pinned worktree base survives reload; only admitted rows acquire a recorded path before spawn", async t => {
+  const base = "a".repeat(40), calls = [];
+  let id;
+  async function provisionWorktree(cwd, base, path) {
+    const record = new RunStore(cwd).load(id);
+    calls.push({ base, path, recordedPaths: record.outcomes.map(row => row.worktreePath) });
+  }
+  await withHarness(t, { ceiling: 1, provisionWorktree }, async (h, path) => {
+    const authority = { sessionId: "parent", allowed: true, loopId: "loop", round: 1 };
+    const input = { agent: "scout", tasks: tasks(2) };
+    const run = h.swarm.start(input, await loadManifest(input, path), profile, h.launch, authority, undefined, base);
+    id = run.swarmId; assert.equal(run.worktreeBase, base);
+    assert.equal(h.store.load(id).version, 2, "legacy readers must refuse this queue");
+    await flush(); assert.equal(calls.length, 1);
+    const firstPath = h.children[0].launch.cwd;
+    assert.deepEqual(calls[0], { base, path: firstPath, recordedPaths: [firstPath, undefined] });
+    h.swarm.pause(id); h.finish(0); await flush(); assert.equal(calls.length, 1);
+    await h.swarm.shutdown();
+
+    let allowed = false;
+    const fresh = harness(path, { provisionWorktree, authorize(query) { query.allowed = allowed; } });
+    try {
+      assert.equal(fresh.swarm.status(id).worktreeBase, base);
+      fresh.swarm.resume(id, fresh.launch, authority); await flush();
+      assert.equal(fresh.swarm.status(id).state, "paused"); assert.equal(calls.length, 1);
+      assert.deepEqual(fresh.swarm.results(id).results.map(row => row.worktreePath), [firstPath, undefined]);
+      allowed = true;
+      fresh.swarm.resume(id, fresh.launch, authority); await flush();
+      const secondPath = fresh.children[0].launch.cwd;
+      assert.notEqual(secondPath, firstPath); assert.equal(calls.length, 2);
+      assert.deepEqual(calls[1], { base, path: secondPath, recordedPaths: [firstPath, secondPath] });
+      fresh.finish(0); await flush();
+      assert.deepEqual(fresh.swarm.results(id).results.map(row => row.worktreePath), [firstPath, secondPath]);
+    } finally { await fresh.swarm.shutdown(); }
+  });
+});
+
 test("stop cancels queued rows, closes children once, and late duplicate child exits cannot launch", async t => {
   await withHarness(t, { ceiling: 1 }, async h => {
     const run = await h.start(4); await flush(); await h.swarm.stop(run.swarmId); await flush();
@@ -150,14 +188,14 @@ test("delayed and unconfirmed cleanup retain capacity and block every launch pat
   await withHarness(t, { ceiling: 1, close: () => new Promise(resolve => { release = resolve; }) }, async h => {
     const run = await h.start(2); await flush(); h.finish(0); await flush();
     assert.equal(h.swarm.status(run.swarmId).counts.stopping, 1); assert.equal(h.children.length, 1);
-    assert.throws(() => h.supervisor.start({ agent: "reviewer", task: "Review", launch: h.launch }), /ceiling/);
+    assert.throws(() => h.supervisor.start({ agent: "scout", task: "Review", launch: h.launch }), /ceiling/);
     release(); await flush(); assert.equal(h.children.length, 2);
     h.finish(1); await flush(); release(); await flush();
   });
   await withHarness(t, { close: () => { throw new Error("writer still alive"); } }, async h => {
     const run = await h.start(7); await flush(); await h.swarm.stop(run.swarmId); await flush();
     assert.equal(h.swarm.status(run.swarmId).counts.stopping, 5);
-    assert.throws(() => h.supervisor.start({ agent: "reviewer", task: "Review", launch: h.launch }), /unconfirmed/);
+    assert.throws(() => h.supervisor.start({ agent: "scout", task: "Review", launch: h.launch }), /unconfirmed/);
     assert.throws(() => h.swarm.resume(run.swarmId, h.launch, { allowed: true }), /unconfirmed/);
     assert.equal(h.notifications[0].delivery.final, false);
   });

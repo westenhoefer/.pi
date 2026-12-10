@@ -25,7 +25,7 @@ export function selectLaunch(launch: Launch, selection: ModelSelection): Launch 
   return { ...launch, args, env: { ...launch.env, PI_SIMPLE_SUBAGENT_PROVIDER: selection.provider }, selection: { ...selection } };
 }
 
-export const ROLES = ["worker", "scout", "reviewer"] as const;
+export const ROLES = ["worker", "scout"] as const;
 export const ADDITIONAL_TOOLS = ["read", "grep", "find", "ls", "edit", "write", "bash", "powershell"] as const;
 export interface Profile { name: string; prompt: string; tools: string[]; extensions: string[]; model?: string }
 type Parser = (text: string) => { frontmatter: Record<string, unknown>; body: string };
@@ -52,6 +52,15 @@ export async function loadProfile(agentDir: string, name: string, parse: Parser,
     extensions: list(fields.extensions).map(path => isAbsolute(path) ? path : resolve(directory, path)),
     model: typeof fields.model === "string" ? fields.model : undefined,
   };
+}
+
+const LINEAR_TOOLS = ["get_issue", "list_issues", "save_issue", "list_comments", "save_comment", "list_issue_statuses", "list_projects", "get_project", "list_teams"].map(name => `mcp__linear__${name}`);
+
+export function withLinear(profile: Profile): Profile {
+  if (profile.name !== "worker") throw new Error("linear: true is supported only for a single worker launch.");
+  // A role wildcard or MCP selector must not widen the fixed --tools allowlist once MCP is loaded.
+  if (profile.tools.some(tool => !(ADDITIONAL_TOOLS as readonly string[]).includes(tool))) throw new Error("linear: true requires a worker profile with built-in leaf tools only.");
+  return { ...profile, tools: [...profile.tools, "codemode", ...LINEAR_TOOLS], extensions: [...profile.extensions, "builtin:mcp", "builtin:codemode"] };
 }
 
 export function buildLaunch(profile: Profile, options: {
