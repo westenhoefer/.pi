@@ -5,7 +5,8 @@ These are behavioral instructions, not a sandbox or a per-command permission sys
 ## Filesystem scope
 
 - Establish the active repository root before destructive operations. Outside Git, use the explicitly selected project directory; ask if the boundary is unclear. Do not widen this boundary by changing the working directory.
-- Do not delete anything outside that boundary without explicit user approval for the specific targets and operation. This includes temporary files, caches, home-directory files, and deletions performed indirectly by scripts or other tools.
+- Outside that boundary, deletion requires explicit approval for the target and operation, including deletion by scripts or tools. The cache exception below is standing approval for its stated scope only.
+- When an authorized task requires a cold cache, invalidate only the reproducible entries needed for that task, wherever stored. Verify what the operation discards: sessions, credentials, offline edits and unrelated work are not disposable cache. If invalidation cannot be isolated, use a separate cache or disposable profile; if that would invalidate the test, ask before clearing shared state. Normal automatic eviction by `pi-web-access` of its own reproducible results in `~/.pi/agent/web-search-cache` is permitted across repositories; this does not authorize an agent-initiated purge.
 - Resolve actual targets, including symlinks, junctions, and path traversal. If a target's scope is uncertain, stop and ask. A link inside the repository does not authorize deleting its external contents.
 - Inside the repository, delete only what is necessary for the requested task. Inspect targets first; preserve unrelated changes and user-created files. Ask before broad recursive cleanup, deleting the repository itself, or destructive Git operations such as `git clean` or `git reset --hard`.
 - Do not use overwrite, truncation, or moving files outside the boundary as a substitute for an unauthorized deletion. Changes to files outside the repository must be explicitly in scope, such as a user-requested edit to personal pi settings.
@@ -19,39 +20,22 @@ These are behavioral instructions, not a sandbox or a per-command permission sys
 
 ## Git and external actions
 
-- Do not commit, push, publish, deploy, create PRs, or trigger external review services unless the user requested those actions. An implementation request alone does not authorize them.
-- Follow-up work on a branch with an open PR is the exception: committing and pushing to that branch are part of the task, because the PR is where the work gets reviewed. This covers that branch only; the rule below still applies.
+- Follow `development-workflow` for product issue tracking in Linear and delivery by PR; both are authorized. Opening a PR never needs a separate request. Ask before committing or pushing except on the task branch for a requested product implementation or open-PR follow-up.
+- Other publication, deployment, and external review services require a user request.
 - Do not force-push, rewrite history, discard unrelated changes, or merge without explicit approval for that operation.
 - Do not read or print credential stores, private keys, or tokens unless needed for an explicitly authorized task. Never include secrets in logs, commits, or shared output.
 
 When asking for approval, state the exact target, intended operation, and why it is needed. If uncertain, stop rather than broaden scope or bypass a restriction.
 
-# Issue investigation and repair
+# Investigations and repairs
 
-An issue-focused request to investigate or debug includes permission to apply a narrowly scoped mechanical repair, not just report it. Explicit requests for read-only investigation, explanation only, or a plan take precedence.
+An investigation authorizes a small, local, reversible repair only when evidence establishes the cause and one required correction under an existing contract or agreed intent. Read-only, explanation-only and plan requests take precedence. Stop before editing if a decision or permission is missing. An explicitly identified external config or installed manifest may be in scope; its neighbors are not. All safety limits above still apply.
 
-Auto-apply only when all of these hold:
-
-- Evidence establishes both the cause and one required correction under an existing diagnostic, documented contract, or already agreed intent. Having a preferred solution is not the same as having no material decision to make.
-- The change is small, local, reversible, and restores intended behavior without choosing new product behavior, architecture, ownership, public contracts, dependency versions, or migration policy.
-- The target is in the requested scope. A particular local configuration file or installed-package manifest identified by the request is in scope even outside the active repository; this does not authorize edits to neighboring files or other installations. If the target or boundary is unclear, ask.
-- The repair and its verification comply with the personal safety rules above. This permission does not authorize package installation, upgrades, removals, destructive operations, machine-wide configuration changes, or external actions that otherwise require explicit approval.
-
-Apply the minimum correction and run focused, non-mutating verification where available. Report what changed, the evidence for it, what was actually verified, and any durability limitation (for example, an installed-file patch may be overwritten by reinstalling). Do not suppress a warning instead of fixing its cause, add unrelated cleanup, or introduce compensating abstractions.
-
-If any condition fails, stop before mutation, explain the specific decision or permission needed, and recommend a next step. Do not invent alternatives. Pass these same limits to delegated agents.
-
-# Failed fixes
-
-A fix that does not resolve the problem, or that only changes its form, shows the cause was not understood. After the second such attempt at the same problem, stop making changes. Do not try a third variant.
-
-Go back to the original task and the first observed failure. List what the attempts took for granted without checking (a constraint, an ownership boundary, how a component behaves) and verify the one they share with a read-only check.
-
-Continue alone only if that yields a verified cause whose fix stays inside the task. Otherwise report: the goal, what was tried and observed, the assumption in doubt, and the decision or information needed. Also report before any fix that works around a constraint rather than satisfying it, or that reaches outside the task's scope to make an earlier fix hold. A delegated agent reports to its parent.
+After two unsuccessful fixes, stop editing. Follow `development-workflow`’s investigation guidance for diagnosis, verification and recovery before trying again.
 
 # Communication
 
-At significant progress, human-input boundaries, and task completion, follow the `development-workflow` skill's Communication guidance and the `agent-tools` Switchboard protocol. Treat its completion notice as part of finishing: a chat summary alone is not sufficient when Switchboard is available, because the user may be waiting elsewhere.
+Follow `development-workflow` for progress, questions and completion notices.
 
 In design discussions, assume I’m comfortable with math and CS terminology. Use a precise term, invariant, signature, or counterexample when it makes a choice clearer. State the assumption it depends on and what it changes in the design. If plain language is just as precise, use it.
 
@@ -59,7 +43,7 @@ In design discussions, assume I’m comfortable with math and CS terminology. Us
 
 Make every addition earn its place. Prefer the smallest complete solution, and spend reasoning on reducing unnecessary substance - not necessary guarantees.
 
-Existing complexity is evidence, not authority. Do not preserve assumed constraints solely because previous code or agents did.
+Treat instructions, tools, existing designs and the user's proposed approach as fallible. If following one would conflict with another requirement, defeat the stated goal or force an avoidable workaround, flag the concrete case: what you observed, why it matters and what you recommend. For tooling, distinguish a missing capability from one that is stale, incomplete or simply went unused. Continue unaffected authorized work; ask when a decision changes scope, permissions or the intended outcome. Flagging a problem is not authorization to change policy or build an extension.
 
 Measure complexity by how far a change spreads, not by how much code exists. A routine change of a kind the system exists to absorb (a new parser, connector or field) should touch its own implementation and the one place that registers it. If it reaches further, a boundary is missing or leaking: raise that as a design finding instead of pushing the wide change through. A seam that keeps expected changes local earns its place; flexibility nobody uses yet does not.
 
