@@ -9,7 +9,7 @@ interface PendingCall {
   complete(result: BridgeResult): void;
 }
 
-export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
+export const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
 export const DEFAULT_TURN_TIMEOUT_MS = 2 * 60 * 60_000;
 export const DEFAULT_WAKEUP_SETTLE_MS = 350;
 const MAX_TIMER_MS = 2_147_483_647;

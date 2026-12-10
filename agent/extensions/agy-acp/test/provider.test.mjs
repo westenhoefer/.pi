@@ -131,7 +131,7 @@ test("Pi's installed tool loop can block a bridged call before execution", { ski
     streamFn(model, transcript, options) {
       const stream = m.createAssistantMessageEventStream();
       const tools = m.selectedTools(transcript, new Set(["fixture_tool"]), ["fixture_tool"]);
-      void runtime.run(model, transcript, { ...options, timeoutMs: 5_000 }, ctx, tools, new m.PiOutput(stream, model));
+      void runtime.run(model, transcript, options, ctx, tools, new m.PiOutput(stream, model));
       return stream;
     },
   });
@@ -193,36 +193,53 @@ test("provider displays a model without spawning, and refuses headless or foreig
   }
 });
 
+test("ACP uses a 15m idle window even with Pi's 5m timeout", { skip }, async t => {
+  const { start } = await setup(t);
+  const schedule = globalThis.setTimeout;
+  const windows = new Set();
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    // Speed up the idle watchdog without replacing the subprocess teardown timers.
+    if (ms === 5 * 60_000 || ms === 15 * 60_000) {
+      windows.add(ms);
+      ms = 65;
+    }
+    return schedule(callback, ms, ...args);
+  });
+  const stalled = await start([user("Stall")], { timeoutMs: 5 * 60_000 }).finish();
+  assert.equal(stalled.stopReason, "error");
+  assert.match(stalled.errorMessage, /no activity within the idle window/);
+  assert.deepEqual([...windows], [15 * 60_000]);
+});
+
 test("default turn timers survive >30m active streaming, pause on host waits, and cap idle or 2h turns", { skip }, async t => {
   const m = await load();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const minute = 60_000;
-  // Pass Pi's default 5m httpIdleTimeoutMs explicitly; keep NativeTurn's production turnTimeoutMs default.
-  const turn = new m.NativeTurn({ idleTimeoutMs: 5 * minute });
+  const turn = new m.NativeTurn();
   t.after(() => turn.stop(new Error("cleanup")));
-  for (let elapsed = 0; elapsed < 40; elapsed += 4) {
-    t.mock.timers.tick(4 * minute);
+  for (let elapsed = 0; elapsed < 42; elapsed += 14) {
+    t.mock.timers.tick(14 * minute);
     turn.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
-    assert.equal(turn.result, undefined, `active streaming must survive past ${elapsed + 4} minutes`);
+    assert.equal(turn.result, undefined, `active streaming must survive past ${elapsed + 14} minutes`);
   }
   turn.beginPermission();
-  t.mock.timers.tick(10 * minute);
+  t.mock.timers.tick(20 * minute);
   assert.equal(turn.result, undefined, "user permission review must pause the idle watchdog");
   turn.endPermission();
 
   const callSignal = new AbortController().signal;
   void turn.call("fixture_tool", {}, callSignal);
   const [dispatched] = turn.takeCalls();
-  t.mock.timers.tick(10 * minute);
+  t.mock.timers.tick(20 * minute);
   assert.equal(turn.result, undefined, "parked Pi tool execution must pause the idle watchdog");
   turn.deliver([{ role: "toolResult", toolName: dispatched.name, toolCallId: dispatched.id, isError: false, content: [{ type: "text", text: "ok" }], timestamp: 0 }], new Set(["fixture_tool"]));
 
-  t.mock.timers.tick(5 * minute - 1);
+  t.mock.timers.tick(15 * minute - 1);
   assert.equal(turn.result, undefined);
   t.mock.timers.tick(1);
   assert.equal(turn.result?.error?.code, "ACP_IDLE");
 
-  const longTurn = new m.NativeTurn({ idleTimeoutMs: 5 * minute });
+  const longTurn = new m.NativeTurn();
   t.after(() => longTurn.stop(new Error("cleanup")));
   for (let elapsed = 0; elapsed < 116; elapsed += 4) {
     t.mock.timers.tick(4 * minute);
@@ -238,27 +255,27 @@ test("idle watchdog resets on ACP updates, pauses on host waits, and fails non-r
   const { start, runtime } = await setup(t, async () => {
     await delay(95);
     return "Allow once";
-  });
-  const active = await start([user("Active stream")], { timeoutMs: 65 }).finish();
+  }, { idleTimeoutMs: 65 });
+  const active = await start([user("Active stream")]).finish();
   assert.equal(active.stopReason, "stop", active.errorMessage);
   assert.equal(textOf(active), "streamed");
 
-  const approved = await start([user("Permission")], { timeoutMs: 60 }).finish();
+  const approved = await start([user("Permission")]).finish();
   assert.equal(approved.stopReason, "stop", approved.errorMessage);
   assert.equal(textOf(approved), "allow");
 
   const tools = [tool("fixture_tool")];
   const req = user("Both");
-  const handoff = await start([req], { timeoutMs: 60 }, tools).finish();
+  const handoff = await start([req], {}, tools).finish();
   assert.equal(handoff.stopReason, "toolUse", handoff.errorMessage);
   await delay(95);
   const [call] = handoff.content.filter(block => block.type === "toolCall");
   const result = { role: "toolResult", toolName: call.name, toolCallId: call.id, isError: false, content: [{ type: "text", text: "late tool ok" }], timestamp: Date.now() };
-  const resumed = await start([req, handoff, result], { timeoutMs: 60 }, tools).finish();
+  const resumed = await start([req, handoff, result], {}, tools).finish();
   assert.equal(resumed.stopReason, "stop", resumed.errorMessage);
   assert.equal(textOf(resumed), "After Pi tool: late tool ok");
 
-  const stalled = await start([user("Stall")], { timeoutMs: 60 }).finish();
+  const stalled = await start([user("Stall")]).finish();
   assert.equal(stalled.stopReason, "error");
   assert.equal(textOf(stalled), "partial ");
   assert.equal(stalled.errorMessage, "Antigravity produced no activity within the idle window. Check the workspace before resending the prompt.");
@@ -269,7 +286,7 @@ test("idle watchdog resets on ACP updates, pauses on host waits, and fails non-r
 test("overall turn ceiling stops endlessly chattering turns without triggering Pi auto-retry", { skip }, async t => {
   const m = await load();
   const { start, runtime } = await setup(t, undefined, { turnTimeoutMs: 90 });
-  const capped = await start([user("Chatter")], { timeoutMs: 500 }).finish();
+  const capped = await start([user("Chatter")]).finish();
   assert.equal(capped.stopReason, "error");
   assert.equal(textOf(capped), "chattering ");
   assert.equal(capped.errorMessage, "Antigravity exceeded the turn deadline. Check the workspace before resending the prompt.");

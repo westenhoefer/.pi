@@ -5,7 +5,7 @@ import { AcpClient, type Launch } from "./acp.ts";
 import { type AgyModel, cleanLabel, discoverModels, effortFor, readSelector, record } from "./agy-models.ts";
 import { type ConversationMessage, makePrompt, projectGuidance, stamp, toolResultsSince } from "./context.ts";
 import { startBridge, type BridgeTool } from "./mcp.ts";
-import { DEFAULT_WAKEUP_SETTLE_MS, NativeTurn, PiOutput, toolError, type TurnTimeouts } from "./turn.ts";
+import { DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_WAKEUP_SETTLE_MS, NativeTurn, PiOutput, toolError, type TurnTimeouts } from "./turn.ts";
 
 const controlTimeoutMs = 45_000;
 const cancelled = { outcome: { outcome: "cancelled" } };
@@ -33,7 +33,7 @@ interface Binding {
   toolsKey: string;
   guidance: string;
   model?: string;
-  lastTimeoutMs?: number;
+  idleTimeoutMs?: number;
   prefix?: { count: number; hash: string };
   turn?: NativeTurn;
   wakeup?: WakeupState;
@@ -184,7 +184,9 @@ export class AgyRuntime {
         binding = await this.open(ctx, tools, toolsKey, guidance, signal);
       }
       binding.ctx = ctx;
-      binding.lastTimeoutMs = opts.timeoutMs;
+      // Pi supplies its HTTP idle timeout even for ACP. Allow longer waits for native tools.
+      binding.idleTimeoutMs = this.#timeouts.idleTimeoutMs ??
+        (opts.timeoutMs === 0 ? 0 : Math.max(DEFAULT_IDLE_TIMEOUT_MS, opts.timeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS));
       signal.throwIfAborted();
       let turn: NativeTurn;
       if (resume && binding.turn && prefix) {
@@ -207,7 +209,7 @@ export class AgyRuntime {
         if (!Array.isArray(payload) || !payload.length) throw new Error("The Antigravity payload hook must return a nonempty prompt array.");
         signal.throwIfAborted();
         turn = binding.turn = new NativeTurn({
-          idleTimeoutMs: opts.timeoutMs ?? this.#timeouts.idleTimeoutMs,
+          idleTimeoutMs: binding.idleTimeoutMs,
           turnTimeoutMs: this.#timeouts.turnTimeoutMs,
         });
         const owner = binding;
@@ -361,7 +363,7 @@ export class AgyRuntime {
   private beginWakeup(binding: Binding): WakeupState {
     const id = randomUUID();
     const turn = new NativeTurn({
-      idleTimeoutMs: binding.lastTimeoutMs ?? this.#timeouts.idleTimeoutMs,
+      idleTimeoutMs: binding.idleTimeoutMs,
       turnTimeoutMs: this.#timeouts.turnTimeoutMs,
     });
     const wakeup: WakeupState = { id, turn, claimed: false, activeTools: new Set(), sawText: false };
